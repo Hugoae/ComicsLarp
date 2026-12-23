@@ -14,12 +14,14 @@
   --color-status-done: var(--status-done);
   --color-status-reading: var(--status-reading);
   --color-status-danger: var(--status-danger);
-  --font-sans: var(--font-body), system-ui, -apple-system, sans-serif;
-  --font-display: var(--font-display-rubik), system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans Variable", system-ui, -apple-system, sans-serif;
+  --font-display: "Rubik Variable", system-ui, sans-serif;
 }
 
 :root {
   color-scheme: dark;
+  --font-body: "Plus Jakarta Sans Variable", system-ui, -apple-system, sans-serif;
+  --font-display-rubik: "Rubik Variable", system-ui, sans-serif;
 
   /* Deep Obsidian Surfaces (aniquiz.app-inspired) */
   --bg: #0a0a0b;
