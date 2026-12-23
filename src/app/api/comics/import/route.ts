@@ -11,7 +11,7 @@ import {
 } from "@/lib/comics/providers";
 
 const importSchema = z.object({
-  source: z.enum(["METRON", "COMICVINE", "GOOGLE_BOOKS"]),
+  source: z.enum(["METRON", "COMICVINE", "GOOGLE_BOOKS", "OPEN_LIBRARY"]),
   externalId: z.string().min(1),
   title: z.string().min(1).max(200),
   frenchTitle: z.string().max(200).optional(),

@@ -23,6 +23,7 @@ enum ComicSource {
   METRON
   COMICVINE
   GOOGLE_BOOKS
+  OPEN_LIBRARY
   MANUAL
 }
 

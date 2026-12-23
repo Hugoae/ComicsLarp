@@ -432,9 +432,11 @@ export function ExploreClient({
                         <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--text-subtle)]">
                           {item.source === "GOOGLE_BOOKS"
                             ? "Google Books"
-                            : item.source === "METRON"
-                              ? "Metron"
-                              : "Comic Vine"}
+                            : item.source === "OPEN_LIBRARY"
+                              ? "Open Library"
+                              : item.source === "METRON"
+                                ? "Metron"
+                                : "Comic Vine"}
                         </span>
 
                         <Button
