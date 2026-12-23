@@ -44,7 +44,9 @@ function metronAuthHeader(): string | null {
 }
 
 function parseSortOrder(issueNumber: string, fallbackIndex: number): number {
-  const num = Number.parseFloat(issueNumber.replace(/[^0-9.]/g, ""));
+  const trimmed = issueNumber.trim();
+  if (trimmed === "½" || trimmed === "1/2") return 0.5;
+  const num = Number.parseFloat(trimmed.replace(/[^0-9.]/g, ""));
   return Number.isFinite(num) ? num : fallbackIndex + 1;
 }
 
@@ -192,7 +194,8 @@ export async function getMetronSeriesDetailsAndIssues(
 }
 
 /**
- * Fallback VO comic search via Comic Vine API.
+ * Comic series search via Comic Vine API, smart-ranked so flagship runs
+ * (e.g. Ultimate Spider-Man 2000, 133 issues) surface above 1-issue reprints.
  */
 export async function searchComicVineVolumes(
   query: string
@@ -206,7 +209,7 @@ export async function searchComicVineVolumes(
       format: "json",
       resources: "volume",
       query: query.trim(),
-      limit: "12",
+      limit: "25",
       field_list:
         "id,name,start_year,count_of_issues,publisher,image,deck",
     });
@@ -235,12 +238,47 @@ export async function searchComicVineVolumes(
       }>;
     };
 
-    return (data.results ?? []).map((item) => ({
+    const qLower = query.trim().toLowerCase();
+    const majorPublishers = new Set([
+      "marvel",
+      "dc comics",
+      "image",
+      "dark horse comics",
+      "vertigo",
+      "idw publishing",
+      "boom! studios",
+      "urban comics",
+      "panini comics",
+      "delcourt",
+    ]);
+
+    const scored = (data.results ?? []).map((item) => {
+      const nameLower = item.name.toLowerCase();
+      const pubLower = (item.publisher?.name ?? "").toLowerCase();
+      const count = item.count_of_issues ?? 0;
+
+      let score = 0;
+      if (nameLower === qLower) score += 100;
+      else if (nameLower.startsWith(qLower)) score += 60;
+      else if (nameLower.includes(qLower)) score += 30;
+
+      if (majorPublishers.has(pubLower)) score += 45;
+      // Favor substantial runs over 1-issue regional editions
+      score += Math.min(50, Math.round(Math.log2(count + 1) * 8));
+
+      return { item, score };
+    });
+
+    scored.sort((a, b) => b.score - a.score);
+
+    return scored.slice(0, 14).map(({ item }) => ({
       source: "COMICVINE",
       externalId: String(item.id),
       title: item.name,
       publisher: item.publisher?.name,
-      startYear: item.start_year ? Number.parseInt(item.start_year, 10) || undefined : undefined,
+      startYear: item.start_year
+        ? Number.parseInt(item.start_year, 10) || undefined
+        : undefined,
       issueCount: item.count_of_issues,
       coverUrl: item.image?.medium_url ?? item.image?.small_url,
       synopsis: item.deck || undefined,
@@ -258,13 +296,22 @@ export async function getComicVineVolumeIssues(
   const apiKey = process.env.COMICVINE_API_KEY;
   if (!apiKey) return [];
 
-  try {
+  type CvIssueRow = {
+    id: number;
+    issue_number?: string;
+    name?: string;
+    cover_date?: string;
+    image?: { medium_url?: string; small_url?: string };
+  };
+
+  const fetchPage = async (offset: number): Promise<{ rows: CvIssueRow[]; total: number }> => {
     const params = new URLSearchParams({
       api_key: apiKey,
       format: "json",
       filter: `volume:${volumeId}`,
-      sort: "issue_number:asc",
-      limit: "80",
+      sort: "cover_date:asc",
+      limit: "100",
+      offset: String(offset),
       field_list: "id,issue_number,name,cover_date,image",
     });
 
@@ -272,32 +319,43 @@ export async function getComicVineVolumeIssues(
       `https://comicvine.gamespot.com/api/issues/?${params.toString()}`,
       {
         headers: { "User-Agent": "ComicsLarp/0.1 (private comic tracker)" },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(9000),
       }
     );
-    if (!res.ok) return [];
-
+    if (!res.ok) return { rows: [], total: 0 };
     const data = (await res.json()) as {
-      results?: Array<{
-        id: number;
-        issue_number?: string;
-        name?: string;
-        cover_date?: string;
-        image?: { medium_url?: string; small_url?: string };
-      }>;
+      results?: CvIssueRow[];
+      number_of_total_results?: number;
     };
+    return {
+      rows: data.results ?? [],
+      total: data.number_of_total_results ?? 0,
+    };
+  };
 
-    return (data.results ?? []).map((item, idx) => {
-      const numStr = String(item.issue_number ?? idx + 1);
-      return {
-        externalId: String(item.id),
-        issueNumber: numStr,
-        sortOrder: parseSortOrder(numStr, idx),
-        title: item.name || `N°${numStr}`,
-        releaseDate: item.cover_date,
-        coverUrl: item.image?.medium_url ?? item.image?.small_url,
-      };
-    });
+  try {
+    const page1 = await fetchPage(0);
+    let allRows = page1.rows;
+
+    // Fetch a second page (up to 200 issues total) for flagship runs like USM (133) or Invincible (144)
+    if (page1.total > 100 && page1.rows.length === 100) {
+      const page2 = await fetchPage(100);
+      allRows = [...allRows, ...page2.rows];
+    }
+
+    return allRows
+      .map((item, idx) => {
+        const numStr = String(item.issue_number ?? idx + 1);
+        return {
+          externalId: String(item.id),
+          issueNumber: numStr,
+          sortOrder: parseSortOrder(numStr, idx),
+          title: item.name || `N°${numStr}`,
+          releaseDate: item.cover_date,
+          coverUrl: item.image?.medium_url ?? item.image?.small_url,
+        };
+      })
+      .sort((a, b) => a.sortOrder - b.sortOrder);
   } catch (err) {
     console.warn("[comicvine] issues fetch failed:", err);
     return [];

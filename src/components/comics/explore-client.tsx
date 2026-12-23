@@ -6,7 +6,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   AlertCircle,
-  BookOpen,
   BookPlus,
   ChevronRight,
   ImagePlus,
@@ -288,8 +287,15 @@ export function ExploreClient({ initialCatalog }: ExploreClientProps) {
                         onClick={() => handleOpenItem(item)}
                         className="group flex items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-[var(--surface-1)] px-4 py-3 text-left transition-all hover:border-[var(--accent)]/50 hover:bg-[var(--surface-2)] disabled:opacity-60 cursor-pointer"
                       >
-                        <div className="flex min-w-0 items-center gap-3">
-                          <BookOpen className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                        <div className="flex min-w-0 items-center gap-3.5">
+                          <div className="w-10 shrink-0">
+                            <ComicCover
+                              title={item.title}
+                              coverUrl={item.coverUrl}
+                              interactive={false}
+                              className="rounded-md"
+                            />
+                          </div>
                           <div className="min-w-0">
                             <p className="truncate text-sm font-bold text-[var(--text)] group-hover:text-[var(--accent)] transition-colors">
                               {item.title}
