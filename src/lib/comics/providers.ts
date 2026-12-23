@@ -1,0 +1,376 @@
+export type ExternalComicSource = "METRON" | "COMICVINE" | "GOOGLE_BOOKS";
+
+export interface ExternalComicSearchResult {
+  source: ExternalComicSource;
+  externalId: string;
+  title: string;
+  frenchTitle?: string;
+  publisher?: string;
+  startYear?: number;
+  issueCount?: number;
+  coverUrl?: string;
+  synopsis?: string;
+  isbn?: string;
+  type: "SERIES" | "GRAPHIC_NOVEL" | "VOLUME" | "ONESHOT";
+  localSlug?: string;
+}
+
+export interface ExternalIssueResult {
+  externalId: string;
+  issueNumber: string;
+  sortOrder: number;
+  title?: string;
+  releaseDate?: string;
+  coverUrl?: string;
+}
+
+export function getProvidersStatus() {
+  return {
+    metron: Boolean(process.env.METRON_USERNAME && process.env.METRON_PASSWORD),
+    comicvine: Boolean(process.env.COMICVINE_API_KEY),
+    googleBooks: true, // Google Books works even without a key (higher quota with key)
+  };
+}
+
+function metronAuthHeader(): string | null {
+  const user = process.env.METRON_USERNAME;
+  const pass = process.env.METRON_PASSWORD;
+  if (!user || !pass) return null;
+  return `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
+}
+
+function parseSortOrder(issueNumber: string, fallbackIndex: number): number {
+  const num = Number.parseFloat(issueNumber.replace(/[^0-9.]/g, ""));
+  return Number.isFinite(num) ? num : fallbackIndex + 1;
+}
+
+/**
+ * Search series on Metron (primary VO comic database, 5 000 req/day free).
+ */
+export async function searchMetronSeries(
+  query: string
+): Promise<ExternalComicSearchResult[]> {
+  const auth = metronAuthHeader();
+  if (!auth || !query.trim()) return [];
+
+  try {
+    const url = `https://metron.cloud/api/series/?name=${encodeURIComponent(query.trim())}`;
+    const res = await fetch(url, {
+      headers: {
+        Authorization: auth,
+        Accept: "application/json",
+        "User-Agent": "ComicsLarp/0.1 (private comic tracker)",
+      },
+      next: { revalidate: 300 },
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      results?: Array<{
+        id: number;
+        series: string;
+        year_began?: number;
+        issue_count?: number;
+        publisher?: { name?: string };
+      }>;
+    };
+
+    return (data.results ?? []).slice(0, 14).map((item) => ({
+      source: "METRON",
+      externalId: String(item.id),
+      title: item.series,
+      publisher: item.publisher?.name,
+      startYear: item.year_began,
+      issueCount: item.issue_count,
+      type: "SERIES",
+    }));
+  } catch (err) {
+    console.warn("[metron] search failed:", err);
+    return [];
+  }
+}
+
+export async function getMetronSeriesDetailsAndIssues(
+  seriesId: string
+): Promise<{
+  synopsis?: string;
+  publisher?: string;
+  startYear?: number;
+  endYear?: number;
+  issueCount?: number;
+  coverUrl?: string;
+  issues: ExternalIssueResult[];
+}> {
+  const auth = metronAuthHeader();
+  if (!auth) return { issues: [] };
+
+  const headers = {
+    Authorization: auth,
+    Accept: "application/json",
+    "User-Agent": "ComicsLarp/0.1 (private comic tracker)",
+  };
+
+  try {
+    const [seriesRes, issuesRes] = await Promise.all([
+      fetch(`https://metron.cloud/api/series/${encodeURIComponent(seriesId)}/`, {
+        headers,
+        signal: AbortSignal.timeout(8000),
+      }),
+      fetch(
+        `https://metron.cloud/api/series/${encodeURIComponent(seriesId)}/issue_list/?page=1`,
+        {
+          headers,
+          signal: AbortSignal.timeout(8000),
+        }
+      ),
+    ]);
+
+    let synopsis: string | undefined;
+    let publisher: string | undefined;
+    let startYear: number | undefined;
+    let endYear: number | undefined;
+    let issueCount: number | undefined;
+
+    if (seriesRes.ok) {
+      const s = (await seriesRes.json()) as {
+        desc?: string;
+        publisher?: { name?: string };
+        year_began?: number;
+        year_end?: number | null;
+        issue_count?: number;
+      };
+      synopsis = s.desc || undefined;
+      publisher = s.publisher?.name;
+      startYear = s.year_began;
+      endYear = s.year_end ?? undefined;
+      issueCount = s.issue_count;
+    }
+
+    const issues: ExternalIssueResult[] = [];
+    if (issuesRes.ok) {
+      const iData = (await issuesRes.json()) as {
+        results?: Array<{
+          id: number;
+          number?: string;
+          issue?: string;
+          cover_date?: string;
+          image?: string;
+        }>;
+      };
+
+      for (const [idx, item] of (iData.results ?? []).slice(0, 80).entries()) {
+        const numStr = String(item.number ?? idx + 1);
+        issues.push({
+          externalId: String(item.id),
+          issueNumber: numStr,
+          sortOrder: parseSortOrder(numStr, idx),
+          title: item.issue || `N°${numStr}`,
+          releaseDate: item.cover_date,
+          coverUrl: item.image || undefined,
+        });
+      }
+    }
+
+    return {
+      synopsis,
+      publisher,
+      startYear,
+      endYear,
+      issueCount: issueCount ?? (issues.length > 0 ? issues.length : undefined),
+      coverUrl: issues[0]?.coverUrl,
+      issues,
+    };
+  } catch (err) {
+    console.warn("[metron] detail fetch failed:", err);
+    return { issues: [] };
+  }
+}
+
+/**
+ * Fallback VO comic search via Comic Vine API.
+ */
+export async function searchComicVineVolumes(
+  query: string
+): Promise<ExternalComicSearchResult[]> {
+  const apiKey = process.env.COMICVINE_API_KEY;
+  if (!apiKey || !query.trim()) return [];
+
+  try {
+    const params = new URLSearchParams({
+      api_key: apiKey,
+      format: "json",
+      resources: "volume",
+      query: query.trim(),
+      limit: "12",
+      field_list:
+        "id,name,start_year,count_of_issues,publisher,image,deck",
+    });
+
+    const res = await fetch(
+      `https://comicvine.gamespot.com/api/search/?${params.toString()}`,
+      {
+        headers: {
+          "User-Agent": "ComicsLarp/0.1 (private comic tracker)",
+        },
+        next: { revalidate: 300 },
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      results?: Array<{
+        id: number;
+        name: string;
+        start_year?: string;
+        count_of_issues?: number;
+        publisher?: { name?: string };
+        image?: { medium_url?: string; small_url?: string };
+        deck?: string;
+      }>;
+    };
+
+    return (data.results ?? []).map((item) => ({
+      source: "COMICVINE",
+      externalId: String(item.id),
+      title: item.name,
+      publisher: item.publisher?.name,
+      startYear: item.start_year ? Number.parseInt(item.start_year, 10) || undefined : undefined,
+      issueCount: item.count_of_issues,
+      coverUrl: item.image?.medium_url ?? item.image?.small_url,
+      synopsis: item.deck || undefined,
+      type: "SERIES",
+    }));
+  } catch (err) {
+    console.warn("[comicvine] search failed:", err);
+    return [];
+  }
+}
+
+export async function getComicVineVolumeIssues(
+  volumeId: string
+): Promise<ExternalIssueResult[]> {
+  const apiKey = process.env.COMICVINE_API_KEY;
+  if (!apiKey) return [];
+
+  try {
+    const params = new URLSearchParams({
+      api_key: apiKey,
+      format: "json",
+      filter: `volume:${volumeId}`,
+      sort: "issue_number:asc",
+      limit: "80",
+      field_list: "id,issue_number,name,cover_date,image",
+    });
+
+    const res = await fetch(
+      `https://comicvine.gamespot.com/api/issues/?${params.toString()}`,
+      {
+        headers: { "User-Agent": "ComicsLarp/0.1 (private comic tracker)" },
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    if (!res.ok) return [];
+
+    const data = (await res.json()) as {
+      results?: Array<{
+        id: number;
+        issue_number?: string;
+        name?: string;
+        cover_date?: string;
+        image?: { medium_url?: string; small_url?: string };
+      }>;
+    };
+
+    return (data.results ?? []).map((item, idx) => {
+      const numStr = String(item.issue_number ?? idx + 1);
+      return {
+        externalId: String(item.id),
+        issueNumber: numStr,
+        sortOrder: parseSortOrder(numStr, idx),
+        title: item.name || `N°${numStr}`,
+        releaseDate: item.cover_date,
+        coverUrl: item.image?.medium_url ?? item.image?.small_url,
+      };
+    });
+  } catch (err) {
+    console.warn("[comicvine] issues fetch failed:", err);
+    return [];
+  }
+}
+
+/**
+ * Search French TPBs / Graphic Novels via Google Books (ISBN or title).
+ */
+export async function searchGoogleBooksVF(
+  query: string
+): Promise<ExternalComicSearchResult[]> {
+  if (!query.trim()) return [];
+
+  try {
+    const key = process.env.GOOGLE_BOOKS_API_KEY;
+    const cleaned = query.trim();
+    const isIsbn = /^(97[89])?\d{9}[\dXx]$/.test(cleaned.replace(/[-\s]/g, ""));
+    const qParam = isIsbn
+      ? `isbn:${cleaned.replace(/[-\s]/g, "")}`
+      : cleaned;
+
+    const params = new URLSearchParams({
+      q: qParam,
+      langRestrict: "fr",
+      printType: "books",
+      maxResults: "12",
+    });
+    if (key) params.set("key", key);
+
+    const res = await fetch(
+      `https://www.googleapis.com/books/v1/volumes?${params.toString()}`,
+      {
+        next: { revalidate: 300 },
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    if (!res.ok) return [];
+
+    const data = (await res.json()) as {
+      items?: Array<{
+        id: string;
+        volumeInfo?: {
+          title?: string;
+          publisher?: string;
+          publishedDate?: string;
+          description?: string;
+          imageLinks?: { thumbnail?: string; smallThumbnail?: string };
+          industryIdentifiers?: Array<{ type: string; identifier: string }>;
+        };
+      }>;
+    };
+
+    return (data.items ?? []).map((item) => {
+      const info = item.volumeInfo ?? {};
+      const isbn13 = info.industryIdentifiers?.find(
+        (i) => i.type === "ISBN_13"
+      )?.identifier;
+      const yearMatch = info.publishedDate?.match(/^\d{4}/);
+      const rawThumb =
+        info.imageLinks?.thumbnail ?? info.imageLinks?.smallThumbnail;
+
+      return {
+        source: "GOOGLE_BOOKS",
+        externalId: item.id,
+        title: info.title ?? "Sans titre",
+        frenchTitle: info.title,
+        publisher: info.publisher,
+        startYear: yearMatch ? Number(yearMatch[0]) : undefined,
+        synopsis: info.description,
+        coverUrl: rawThumb?.replace("http://", "https://"),
+        isbn: isbn13,
+        type: "GRAPHIC_NOVEL",
+      };
+    });
+  } catch (err) {
+    console.warn("[google_books] search failed:", err);
+    return [];
+  }
+}

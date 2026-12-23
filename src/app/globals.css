@@ -1,0 +1,122 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-text: var(--text);
+  --color-text-muted: var(--text-muted);
+  --color-text-subtle: var(--text-subtle);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-on-accent: var(--on-accent);
+  --color-status-done: var(--status-done);
+  --color-status-reading: var(--status-reading);
+  --color-status-danger: var(--status-danger);
+  --font-sans: var(--font-body), system-ui, -apple-system, sans-serif;
+  --font-display: var(--font-display-rubik), system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* Deep Obsidian Surfaces (aniquiz.app-inspired) */
+  --bg: #0a0a0b;
+  --surface-1: #121215;
+  --surface-2: #1a1a1f;
+  --surface-3: #24242b;
+
+  /* Hairline Borders */
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+
+  /* Text Hierarchy (WCAG AA on #0A0A0B & #121215) */
+  --text: #f4f4f6;
+  --text-muted: #a1a1aa;
+  --text-subtle: #71717a;
+
+  /* Primary Accent — Ambre Doré */
+  --accent: #f5b727;
+  --accent-hover: #e3a418;
+  --accent-active: #cc9110;
+  --accent-tint: rgba(245, 183, 39, 0.14);
+  --on-accent: #0a0a0b;
+
+  /* Semantics (strict, restrained usage) */
+  --status-done: #22c55e;
+  --status-done-bg: rgba(34, 197, 94, 0.14);
+  --status-reading: #38bdf8;
+  --status-reading-bg: rgba(56, 189, 248, 0.14);
+  --status-danger: #f43f5e;
+  --status-danger-bg: rgba(244, 63, 94, 0.14);
+}
+
+html,
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.section-label {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.hairline {
+  border-color: var(--border);
+}
+
+/* Native controls polish in dark mode */
+select,
+input,
+textarea {
+  color-scheme: dark;
+}
+
+/* Subtle dark scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--surface-3);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #353540;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
