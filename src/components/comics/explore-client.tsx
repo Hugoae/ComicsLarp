@@ -6,9 +6,9 @@ import { useRouter, useSearchParams } from "next/navigation";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   AlertCircle,
+  BookOpen,
   BookPlus,
-  Download,
-  ExternalLink,
+  ChevronRight,
   ImagePlus,
   Loader2,
   Search,
@@ -16,45 +16,35 @@ import {
   X,
 } from "lucide-react";
 import { cn, formatRating } from "@/lib/utils";
-import { STATUS_META, type ComicType } from "@/lib/mock-data";
+import { STATUS_META } from "@/lib/mock-data";
 import type { LiveComicItem } from "@/lib/data/queries";
-import type { ExternalComicSearchResult } from "@/lib/comics/providers";
+import type { UnifiedSearchItem } from "@/app/api/comics/search/route";
 import { Button } from "@/components/ui/button";
 import { ComicCover } from "@/components/comics/comic-cover";
 
-type SourceTab = "CATALOG" | "METRON" | "GOOGLE_BOOKS";
+type FilterKind = "ALL" | "SERIES" | "EDITION";
 
 interface ExploreClientProps {
   initialCatalog: LiveComicItem[];
-  isLiveDb: boolean;
-  providersStatus: {
-    metron: boolean;
-    comicvine: boolean;
-    googleBooks: boolean;
-  };
 }
 
-export function ExploreClient({
-  initialCatalog,
-  isLiveDb,
-  providersStatus,
-}: ExploreClientProps) {
+export function ExploreClient({ initialCatalog }: ExploreClientProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialQuery = searchParams.get("q") ?? "";
 
   const [query, setQuery] = React.useState(initialQuery);
-  const [sourceTab, setSourceTab] = React.useState<SourceTab>(
-    initialQuery ? "METRON" : "CATALOG"
-  );
-  const [typeFilter, setTypeFilter] = React.useState<ComicType | "ALL">("ALL");
+  const [filterKind, setFilterKind] = React.useState<FilterKind>("ALL");
 
-  // External search state
-  const [externalResults, setExternalResults] = React.useState<
-    ExternalComicSearchResult[]
+  // Unified search state
+  const [seriesResults, setSeriesResults] = React.useState<UnifiedSearchItem[]>(
+    []
+  );
+  const [editionResults, setEditionResults] = React.useState<
+    UnifiedSearchItem[]
   >([]);
   const [searching, setSearching] = React.useState(false);
-  const [importingId, setImportingId] = React.useState<string | null>(null);
+  const [openingKey, setOpeningKey] = React.useState<string | null>(null);
   const [feedbackError, setFeedbackError] = React.useState<string | null>(null);
 
   // Manual creation modal state
@@ -63,78 +53,74 @@ export function ExploreClient({
   const [manualError, setManualError] = React.useState<string | null>(null);
   const [coverPreview, setCoverPreview] = React.useState<string | null>(null);
 
-  const catalogResults = React.useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return initialCatalog.filter((c) => {
-      if (typeFilter !== "ALL" && c.type !== typeFilter) return false;
-      if (!q) return true;
-      return (
-        c.title.toLowerCase().includes(q) ||
-        (c.frenchTitle?.toLowerCase().includes(q) ?? false) ||
-        c.publisher.toLowerCase().includes(q) ||
-        c.creators.some((cr) => cr.toLowerCase().includes(q))
-      );
-    });
-  }, [initialCatalog, query, typeFilter]);
+  const isSearching = query.trim().length > 0;
 
-  const runExternalSearch = React.useCallback(
-    async (targetQuery: string, tab: SourceTab) => {
-      if (tab === "CATALOG" || !targetQuery.trim()) {
-        setExternalResults([]);
-        return;
-      }
+  React.useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setSeriesResults([]);
+      setEditionResults([]);
+      setSearching(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
       setSearching(true);
       setFeedbackError(null);
       try {
-        const src = tab === "METRON" ? "metron" : "google_books";
         const res = await fetch(
-          `/api/comics/search?q=${encodeURIComponent(targetQuery.trim())}&source=${src}`
+          `/api/comics/search?q=${encodeURIComponent(trimmed)}`,
+          { signal: controller.signal }
         );
+        if (!res.ok) throw new Error("search failed");
         const data = (await res.json()) as {
-          results?: ExternalComicSearchResult[];
+          series?: UnifiedSearchItem[];
+          editions?: UnifiedSearchItem[];
         };
-        setExternalResults(data.results ?? []);
-      } catch {
-        setFeedbackError("Impossible d'interroger la source externe.");
+        setSeriesResults(data.series ?? []);
+        setEditionResults(data.editions ?? []);
+      } catch (err) {
+        if ((err as { name?: string })?.name !== "AbortError") {
+          setFeedbackError("Erreur lors de la recherche. Réessayez.");
+        }
       } finally {
         setSearching(false);
       }
-    },
-    []
-  );
+    }, 300);
 
-  React.useEffect(() => {
-    if (sourceTab === "CATALOG") return;
-    const handle = window.setTimeout(() => {
-      void runExternalSearch(query, sourceTab);
-    }, 350);
-    return () => window.clearTimeout(handle);
-  }, [query, sourceTab, runExternalSearch]);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [query]);
 
-  const handleImport = async (item: ExternalComicSearchResult) => {
+  // Transparent click-to-open: opens local slug directly, or imports silently behind the scenes
+  const handleOpenItem = async (item: UnifiedSearchItem) => {
     if (item.localSlug) {
       router.push(`/comics/${item.localSlug}`);
       return;
     }
+    if (!item.importPayload) return;
 
-    setImportingId(`${item.source}:${item.externalId}`);
+    setOpeningKey(item.key);
     setFeedbackError(null);
     try {
       const res = await fetch("/api/comics/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(item),
+        body: JSON.stringify(item.importPayload),
       });
       const data = (await res.json()) as { slug?: string; error?: string };
       if (!res.ok || !data.slug) {
-        setFeedbackError(data.error ?? "Échec de l'import.");
+        setFeedbackError(data.error ?? "Impossible d'ouvrir cette fiche.");
         return;
       }
       router.push(`/comics/${data.slug}`);
     } catch {
-      setFeedbackError("Erreur réseau pendant l'import.");
+      setFeedbackError("Erreur réseau lors de l'ouverture de la fiche.");
     } finally {
-      setImportingId(null);
+      setOpeningKey(null);
     }
   };
 
@@ -164,16 +150,28 @@ export function ExploreClient({
     }
   };
 
+  const filteredCatalog = React.useMemo(() => {
+    return initialCatalog.filter((c) => {
+      if (filterKind === "SERIES") return c.type === "SERIES";
+      if (filterKind === "EDITION") return c.type !== "SERIES";
+      return true;
+    });
+  }, [initialCatalog, filterKind]);
+
+  const showSeries = filterKind === "ALL" || filterKind === "SERIES";
+  const showEditions = filterKind === "ALL" || filterKind === "EDITION";
+
   return (
-    <div className="mx-auto max-w-[1160px] px-4 pt-6 sm:px-6 md:pt-9 space-y-6">
-      <header className="flex flex-col gap-4 border-b border-white/[0.08] pb-5 sm:flex-row sm:items-end sm:justify-between">
+    <div className="mx-auto max-w-[1160px] px-4 pt-6 sm:px-6 md:pt-9 space-y-7">
+      {/* Header */}
+      <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="section-label text-[var(--accent)]">
-            Catalogue &amp; Import
-          </p>
-          <h1 className="mt-1 font-[family-name:var(--font-display)] text-3xl sm:text-4xl font-extrabold tracking-[-0.03em] text-[var(--text)]">
-            Explorer les comics
+          <h1 className="font-[family-name:var(--font-display)] text-3xl sm:text-4xl font-extrabold tracking-[-0.03em] text-[var(--text)]">
+            Rechercher un comic
           </h1>
+          <p className="mt-1 text-sm text-[var(--text-muted)]">
+            Tapez un titre pour trouver la série complète ou un tome précis.
+          </p>
         </div>
         <Button
           variant="secondary"
@@ -181,50 +179,53 @@ export function ExploreClient({
           onClick={() => setManualOpen(true)}
         >
           <BookPlus className="h-4 w-4 text-[var(--accent)]" />
-          <span>Ajouter une fiche manuelle</span>
+          <span>Créer une fiche</span>
         </Button>
       </header>
 
-      {/* Search & Source Switcher */}
-      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <div className="relative flex-1 max-w-lg">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-subtle)]" />
+      {/* Single Unified Search Bar + Simple Filter Pills */}
+      <div className="space-y-3.5">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-subtle)]" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={
-              sourceTab === "GOOGLE_BOOKS"
-                ? "Titre VF (ex. Batman La Cour des Hiboux) ou ISBN…"
-                : "Ultimate Spider-Man, Invincible, Watchmen…"
-            }
-            className="h-10 w-full rounded-full border border-white/[0.1] bg-[var(--surface-1)] pl-10 pr-4 text-sm text-[var(--text)] placeholder:text-[var(--text-subtle)] focus:border-[var(--accent)] focus:outline-none"
+            placeholder="Ultimate Spider-Man, Batman, Invincible, Watchmen…"
+            className="h-12 w-full rounded-2xl border border-white/[0.12] bg-[var(--surface-1)] pl-11 pr-10 text-base text-[var(--text)] placeholder:text-[var(--text-subtle)] focus:border-[var(--accent)] focus:outline-none"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Effacer la recherche"
+              className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--text-subtle)] hover:bg-white/[0.06] hover:text-[var(--text)] cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
-        <div className="inline-flex rounded-full border border-white/[0.08] bg-[var(--surface-1)] p-1 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
           {(
             [
-              { id: "CATALOG", label: "Catalogue" },
-              { id: "METRON", label: "Metron / VO" },
-              { id: "GOOGLE_BOOKS", label: "Tomes VF / ISBN" },
+              { id: "ALL", label: "Tout" },
+              { id: "SERIES", label: "Séries" },
+              { id: "EDITION", label: "Albums & Tomes" },
             ] as const
-          ).map((tab) => (
+          ).map((pill) => (
             <button
-              key={tab.id}
+              key={pill.id}
               type="button"
-              onClick={() => {
-                setSourceTab(tab.id);
-                setFeedbackError(null);
-              }}
+              onClick={() => setFilterKind(pill.id)}
               className={cn(
-                "rounded-full px-3.5 py-1.5 font-semibold transition-colors cursor-pointer",
-                sourceTab === tab.id
+                "rounded-full px-4 py-1.5 text-xs font-bold transition-colors cursor-pointer",
+                filterKind === pill.id
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                  : "border border-white/[0.09] bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text)]"
               )}
             >
-              {tab.label}
+              {pill.label}
             </button>
           ))}
         </div>
@@ -237,63 +238,163 @@ export function ExploreClient({
         </div>
       )}
 
-      {/* CATALOG TAB */}
-      {sourceTab === "CATALOG" ? (
-        <>
-          <div className="flex flex-wrap items-center gap-2">
-            {(
-              [
-                { id: "ALL", label: "Tout" },
-                { id: "SERIES", label: "Séries" },
-                { id: "GRAPHIC_NOVEL", label: "Romans graphiques" },
-                { id: "ONESHOT", label: "Mini-séries & One-shots" },
-              ] as const
-            ).map((pill) => (
-              <button
-                key={pill.id}
-                type="button"
-                onClick={() => setTypeFilter(pill.id)}
-                className={cn(
-                  "rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer",
-                  typeFilter === pill.id
-                    ? "border-[var(--accent)]/40 bg-[var(--accent-tint)] text-[var(--accent)]"
-                    : "border-white/[0.08] bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text)]"
-                )}
-              >
-                {pill.label}
-              </button>
-            ))}
+      {/* LIVE UNIFIED SEARCH RESULTS (Comics Tracker layout: Séries + Résultats) */}
+      {isSearching ? (
+        searching ? (
+          <div className="flex items-center justify-center gap-2.5 py-16 text-sm text-[var(--text-muted)]">
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+            <span>Recherche pour « {query.trim()} »…</span>
+          </div>
+        ) : seriesResults.length === 0 && editionResults.length === 0 ? (
+          <div className="rounded-2xl border border-white/[0.08] bg-[var(--surface-1)] px-6 py-12 text-center">
+            <p className="text-sm font-semibold text-[var(--text)]">
+              Aucun résultat pour « {query.trim()} ».
+            </p>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">
+              Essayez le titre original ou créez directement la fiche avec vos
+              propres numéros.
+            </p>
+            <Button
+              variant="primary"
+              size="sm"
+              className="mt-4"
+              onClick={() => setManualOpen(true)}
+            >
+              Créer « {query.trim()} » manuellement
+            </Button>
+          </div>
+        ) : (
+          <div className="space-y-10">
+            {/* SÉRIES SECTION (Clean 2-column list just like Comics Tracker) */}
+            {showSeries && seriesResults.length > 0 && (
+              <section>
+                <div className="mb-3 flex items-baseline gap-2.5 border-b border-white/[0.08] pb-2.5">
+                  <h2 className="font-[family-name:var(--font-display)] text-xl font-extrabold tracking-[-0.02em] text-[var(--text)]">
+                    Séries
+                  </h2>
+                  <span className="text-xs font-bold tabular-nums text-[var(--accent)]">
+                    {seriesResults.length}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {seriesResults.map((item) => {
+                    const isOpening = openingKey === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        disabled={Boolean(openingKey)}
+                        onClick={() => handleOpenItem(item)}
+                        className="group flex items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-[var(--surface-1)] px-4 py-3 text-left transition-all hover:border-[var(--accent)]/50 hover:bg-[var(--surface-2)] disabled:opacity-60 cursor-pointer"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <BookOpen className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-bold text-[var(--text)] group-hover:text-[var(--accent)] transition-colors">
+                              {item.title}
+                              {item.startYear ? ` (${item.startYear})` : ""}
+                            </p>
+                            <p className="truncate text-xs text-[var(--text-subtle)]">
+                              {item.publisher ?? "Série"}
+                              {item.issueCount
+                                ? ` · ${item.issueCount} numéros`
+                                : ""}
+                            </p>
+                          </div>
+                        </div>
+
+                        {isOpening ? (
+                          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent)]" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-subtle)] group-hover:text-[var(--accent)]" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* ALBUMS & TOMES SECTION (Edge-to-edge cover grid) */}
+            {showEditions && editionResults.length > 0 && (
+              <section>
+                <div className="mb-4 flex items-baseline gap-2.5 border-b border-white/[0.08] pb-2.5">
+                  <h2 className="font-[family-name:var(--font-display)] text-xl font-extrabold tracking-[-0.02em] text-[var(--text)]">
+                    Albums &amp; Tomes
+                  </h2>
+                  <span className="text-xs font-bold tabular-nums text-[var(--text-subtle)]">
+                    {editionResults.length}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6">
+                  {editionResults.map((item) => {
+                    const isOpening = openingKey === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        disabled={Boolean(openingKey)}
+                        onClick={() => handleOpenItem(item)}
+                        className="group text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded-xl disabled:opacity-60 cursor-pointer"
+                      >
+                        <ComicCover
+                          title={item.title}
+                          publisher={item.publisher}
+                          coverUrl={item.coverUrl}
+                        >
+                          {isOpening && (
+                            <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/65">
+                              <Loader2 className="h-6 w-6 animate-spin text-[var(--accent)]" />
+                            </div>
+                          )}
+                        </ComicCover>
+                        <p className="mt-2 line-clamp-2 text-xs font-semibold leading-snug text-[var(--text)] group-hover:text-[var(--accent)] transition-colors">
+                          {item.title}
+                        </p>
+                        <p className="mt-0.5 truncate text-[11px] text-[var(--text-subtle)]">
+                          {item.publisher ?? "Édition"}
+                          {item.startYear ? ` · ${item.startYear}` : ""}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </div>
+        )
+      ) : (
+        /* DEFAULT CATALOG VIEW WHEN SEARCH BAR IS EMPTY */
+        <section>
+          <div className="mb-4 flex items-baseline justify-between border-b border-white/[0.08] pb-2.5">
+            <h2 className="font-[family-name:var(--font-display)] text-xl font-extrabold tracking-[-0.02em] text-[var(--text)]">
+              Bibliothèque ({filteredCatalog.length})
+            </h2>
           </div>
 
-          {catalogResults.length === 0 ? (
+          {filteredCatalog.length === 0 ? (
             <div className="rounded-2xl border border-white/[0.08] bg-[var(--surface-1)] px-6 py-12 text-center">
               <p className="text-sm font-semibold text-[var(--text)]">
-                Aucun comic trouvé dans le catalogue local.
+                La bibliothèque est encore vide.
               </p>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Utilisez les onglets Metron / Tomes VF pour importer un titre ou
-                créez une fiche manuelle.
+                Tapez un titre dans la barre ci-dessus ou créez votre première
+                série (ex. Ultimate Spider-Man, 70 numéros).
               </p>
-              <div className="mt-4 flex flex-wrap justify-center gap-2.5">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => setSourceTab("GOOGLE_BOOKS")}
-                >
-                  Chercher en VF (Google Books)
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setManualOpen(true)}
-                >
-                  Fiche manuelle
-                </Button>
-              </div>
+              <Button
+                variant="primary"
+                size="sm"
+                className="mt-4"
+                onClick={() => setManualOpen(true)}
+              >
+                Créer une fiche
+              </Button>
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6">
-              {catalogResults.map((comic) => {
+              {filteredCatalog.map((comic) => {
                 const st = STATUS_META[comic.userEntry.status];
                 return (
                   <Link
@@ -340,144 +441,17 @@ export function ExploreClient({
               })}
             </div>
           )}
-        </>
-      ) : (
-        /* EXTERNAL SEARCH & LAZY-IMPORT TAB */
-        <div className="space-y-4">
-          {sourceTab === "METRON" &&
-            !providersStatus.metron &&
-            !providersStatus.comicvine && (
-              <div className="rounded-2xl border border-white/[0.08] bg-[var(--surface-1)] px-4 py-3 text-xs text-[var(--text-muted)]">
-                Ajoutez{" "}
-                <code className="text-[var(--accent)]">METRON_USERNAME</code> /{" "}
-                <code className="text-[var(--accent)]">METRON_PASSWORD</code> (ou{" "}
-                <code className="text-[var(--accent)]">COMICVINE_API_KEY</code>)
-                dans <code className="text-[var(--text)]">.env.local</code> pour
-                rechercher les séries VO. L&apos;onglet{" "}
-                <strong className="text-[var(--text)]">Tomes VF / ISBN</strong>{" "}
-                fonctionne déjà sans clé.
-              </div>
-            )}
-
-          {!isLiveDb && (
-            <div className="rounded-2xl border border-white/[0.08] bg-[var(--surface-1)] px-4 py-3 text-xs text-[var(--text-muted)]">
-              La recherche externe fonctionne, mais configurez{" "}
-              <code className="text-[var(--accent)]">DATABASE_URL</code> dans{" "}
-              <code className="text-[var(--text)]">.env.local</code> pour
-              enregistrer les imports en base.
-            </div>
-          )}
-
-          {searching ? (
-            <div className="flex items-center justify-center gap-2 py-12 text-sm text-[var(--text-muted)]">
-              <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-              <span>Recherche en cours…</span>
-            </div>
-          ) : !query.trim() ? (
-            <div className="rounded-2xl border border-white/[0.08] bg-[var(--surface-1)] px-6 py-10 text-center text-sm text-[var(--text-muted)]">
-              Saisissez un titre ou un ISBN ci-dessus pour lancer la recherche
-              {sourceTab === "METRON" ? " Metron / Comic Vine" : " Google Books VF"}.
-            </div>
-          ) : externalResults.length === 0 ? (
-            <div className="rounded-2xl border border-white/[0.08] bg-[var(--surface-1)] px-6 py-10 text-center">
-              <p className="text-sm text-[var(--text-muted)]">
-                Aucun résultat pour « {query.trim()} ».
-              </p>
-              <Button
-                variant="secondary"
-                size="sm"
-                className="mt-3"
-                onClick={() => setManualOpen(true)}
-              >
-                Créer une fiche manuelle
-              </Button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {externalResults.map((item) => {
-                const key = `${item.source}:${item.externalId}`;
-                const isImporting = importingId === key;
-
-                return (
-                  <div
-                    key={key}
-                    className="flex gap-3.5 rounded-2xl border border-white/[0.08] bg-[var(--surface-1)] p-3.5"
-                  >
-                    <div className="w-20 shrink-0">
-                      <ComicCover
-                        title={item.title}
-                        publisher={item.publisher}
-                        coverUrl={item.coverUrl}
-                        interactive={false}
-                      />
-                    </div>
-                    <div className="flex min-w-0 flex-1 flex-col justify-between">
-                      <div>
-                        <p className="line-clamp-2 font-[family-name:var(--font-display)] text-base font-extrabold leading-tight text-[var(--text)]">
-                          {item.title}
-                        </p>
-                        <p className="mt-1 text-xs text-[var(--text-muted)] truncate">
-                          {item.publisher ?? "Éditeur inconnu"}
-                          {item.startYear ? ` · ${item.startYear}` : ""}
-                          {item.issueCount ? ` · ${item.issueCount} n°` : ""}
-                        </p>
-                        {item.isbn && (
-                          <p className="mt-0.5 text-[11px] tabular-nums text-[var(--text-subtle)]">
-                            ISBN {item.isbn}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="mt-3 flex items-center justify-between gap-2">
-                        <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--text-subtle)]">
-                          {item.source === "GOOGLE_BOOKS"
-                            ? "Google Books"
-                            : item.source === "OPEN_LIBRARY"
-                              ? "Open Library"
-                              : item.source === "METRON"
-                                ? "Metron"
-                                : "Comic Vine"}
-                        </span>
-
-                        <Button
-                          variant={item.localSlug ? "secondary" : "primary"}
-                          size="sm"
-                          disabled={isImporting}
-                          onClick={() => handleImport(item)}
-                        >
-                          {isImporting ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : item.localSlug ? (
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          ) : (
-                            <Download className="h-3.5 w-3.5" />
-                          )}
-                          <span>
-                            {isImporting
-                              ? "Import…"
-                              : item.localSlug
-                                ? "Ouvrir"
-                                : "Importer"}
-                          </span>
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        </section>
       )}
 
-      {/* Manual Comic Creation Modal (with Cloudflare R2 WebP Cover Upload) */}
+      {/* Manual Comic Creation Modal */}
       <Dialog.Root open={manualOpen} onOpenChange={setManualOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs" />
           <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-white/[0.12] bg-[var(--surface-1)] p-6 shadow-2xl focus:outline-none">
             <div className="flex items-center justify-between border-b border-white/[0.08] pb-3.5">
               <Dialog.Title className="font-[family-name:var(--font-display)] text-xl font-extrabold tracking-[-0.02em] text-[var(--text)]">
-                Ajouter une fiche manuelle
+                Créer une fiche comic
               </Dialog.Title>
               <Dialog.Close asChild>
                 <button
@@ -505,6 +479,7 @@ export function ExploreClient({
                   <input
                     name="title"
                     required
+                    defaultValue={query.trim()}
                     placeholder="Ex. Ultimate Spider-Man (2001)"
                     className="mt-1.5 h-10 w-full rounded-xl border border-white/[0.1] bg-[var(--surface-2)] px-3.5 text-sm text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
                   />
@@ -553,7 +528,7 @@ export function ExploreClient({
 
                 <div>
                   <label className="text-xs font-semibold text-[var(--text-muted)]">
-                    Année de début
+                    Année
                   </label>
                   <input
                     name="startYear"
@@ -578,7 +553,7 @@ export function ExploreClient({
 
                 <div className="sm:col-span-2">
                   <label className="text-xs font-semibold text-[var(--text-muted)]">
-                    Couverture (optimisée WebP sur Cloudflare R2)
+                    Couverture
                   </label>
                   <label className="mt-1.5 flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-white/[0.14] bg-[var(--surface-2)] px-3.5 py-3 text-xs text-[var(--text-muted)] hover:border-[var(--accent)]/60">
                     <ImagePlus className="h-4 w-4 text-[var(--accent)] shrink-0" />

@@ -10,6 +10,7 @@ import {
   Compass,
   Home,
   ListOrdered,
+  Loader2,
   LogIn,
   LogOut,
   Plus,
@@ -18,8 +19,9 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { COMICS, CURRENT_USER } from "@/lib/mock-data";
+import { CURRENT_USER } from "@/lib/mock-data";
 import type { SessionUser } from "@/lib/auth";
+import type { UnifiedSearchItem } from "@/app/api/comics/search/route";
 import { authClient } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
 import { ComicCover } from "@/components/comics/comic-cover";
@@ -46,6 +48,9 @@ export function AppShell({
   const router = useRouter();
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
+  const [results, setResults] = React.useState<UnifiedSearchItem[]>([]);
+  const [loading, setLoading] = React.useState(false);
+  const [openingKey, setOpeningKey] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -58,17 +63,71 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const filteredComics = React.useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return COMICS;
-    return COMICS.filter(
-      (c) =>
-        c.title.toLowerCase().includes(q) ||
-        (c.frenchTitle?.toLowerCase().includes(q) ?? false) ||
-        c.publisher.toLowerCase().includes(q) ||
-        c.creators.some((cr) => cr.toLowerCase().includes(q))
-    );
-  }, [query]);
+  React.useEffect(() => {
+    if (!searchOpen) return;
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setResults([]);
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setLoading(true);
+      try {
+        const res = await fetch(
+          `/api/comics/search?q=${encodeURIComponent(trimmed)}`,
+          { signal: controller.signal }
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          series?: UnifiedSearchItem[];
+          editions?: UnifiedSearchItem[];
+        };
+        setResults([
+          ...(data.series ?? []).slice(0, 5),
+          ...(data.editions ?? []).slice(0, 5),
+        ]);
+      } catch {
+        // Ignore abort errors
+      } finally {
+        setLoading(false);
+      }
+    }, 260);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [query, searchOpen]);
+
+  const handleOpenResult = async (item: UnifiedSearchItem) => {
+    if (item.localSlug) {
+      setSearchOpen(false);
+      setQuery("");
+      router.push(`/comics/${item.localSlug}`);
+      return;
+    }
+    if (!item.importPayload) return;
+
+    setOpeningKey(item.key);
+    try {
+      const res = await fetch("/api/comics/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(item.importPayload),
+      });
+      const data = (await res.json()) as { slug?: string };
+      if (res.ok && data.slug) {
+        setSearchOpen(false);
+        setQuery("");
+        router.push(`/comics/${data.slug}`);
+      }
+    } finally {
+      setOpeningKey(null);
+    }
+  };
 
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname.startsWith(href);
@@ -87,7 +146,6 @@ export function AppShell({
 
   return (
     <div className="flex min-h-dvh flex-col">
-      {/* Top Navigation */}
       <header className="sticky top-0 z-40 h-[60px] border-b border-white/[0.08] bg-[var(--bg)]/90 backdrop-blur-md">
         <div className="mx-auto flex h-full max-w-[1160px] items-center justify-between gap-4 px-4 sm:px-6">
           <div className="flex items-center gap-6">
@@ -202,21 +260,18 @@ export function AppShell({
         </div>
       </header>
 
-      {/* Main Content */}
       <main className="flex-1 pb-24 md:pb-16">{children}</main>
 
-      {/* Desktop Footer */}
       <footer className="hidden md:block border-t border-white/[0.07] py-6">
         <div className="mx-auto flex max-w-[1160px] items-center justify-between px-6 text-xs text-[var(--text-subtle)]">
           <p className="flex items-center gap-2">
             <BookOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
             <span>ComicsLarp — Suivi de lecture et critiques comics</span>
           </p>
-          <p>Métadonnées Metron · Comic Vine · Google Books</p>
         </div>
       </footer>
 
-      {/* Mobile Bottom Tab Bar (< md) */}
+      {/* Mobile Bottom Tab Bar */}
       <nav
         aria-label="Navigation mobile"
         className="fixed inset-x-0 bottom-0 z-40 border-t border-white/[0.09] bg-[var(--surface-1)]/95 backdrop-blur-md md:hidden pb-[env(safe-area-inset-bottom)]"
@@ -234,7 +289,7 @@ export function AppShell({
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              aria-label="Rechercher ou ajouter un comic"
+              aria-label="Rechercher un comic"
               className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--on-accent)] shadow-sm transition-transform active:scale-95 cursor-pointer"
             >
               <Plus className="h-5 w-5 stroke-[2.5]" />
@@ -258,7 +313,7 @@ export function AppShell({
         </div>
       </nav>
 
-      {/* Quick Search Modal (⌘K) */}
+      {/* Unified Quick Search Modal (⌘K) */}
       <Dialog.Root open={searchOpen} onOpenChange={setSearchOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs" />
@@ -282,7 +337,7 @@ export function AppShell({
                     );
                   }
                 }}
-                placeholder="Chercher une série, un tome VF, un auteur…"
+                placeholder="Ultimate Spider-Man, Batman, Watchmen…"
                 className="w-full bg-transparent text-sm text-[var(--text)] placeholder:text-[var(--text-subtle)] focus:outline-none"
               />
               <Dialog.Close asChild>
@@ -297,51 +352,25 @@ export function AppShell({
             </div>
 
             <div className="max-h-[380px] overflow-y-auto p-2.5">
-              <p className="px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-subtle)]">
-                Accès rapide ({filteredComics.length})
-              </p>
-
-              <ul className="divide-y divide-white/[0.05]">
-                {filteredComics.map((comic) => (
-                  <li key={comic.slug}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSearchOpen(false);
-                        setQuery("");
-                        router.push(`/comics/${comic.slug}`);
-                      }}
-                      className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-white/[0.05] cursor-pointer"
-                    >
-                      <div className="w-9 shrink-0">
-                        <ComicCover
-                          title={comic.title}
-                          palette={comic.palette}
-                          accentStrip={comic.accentStrip}
-                          interactive={false}
-                          className="rounded-md"
-                        />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-semibold text-[var(--text)]">
-                          {comic.title}
-                        </p>
-                        <p className="truncate text-xs text-[var(--text-muted)]">
-                          {comic.publisher} · {comic.startYear} ·{" "}
-                          {comic.editionLabel}
-                        </p>
-                      </div>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-
-              {query.trim().length > 0 && (
-                <div className="mt-2 border-t border-white/[0.08] pt-2.5 px-2">
+              {!query.trim() ? (
+                <p className="px-3 py-8 text-center text-xs text-[var(--text-subtle)]">
+                  Tapez le nom d&apos;une série ou d&apos;un album pour l&apos;ouvrir
+                  directement.
+                </p>
+              ) : loading ? (
+                <div className="flex items-center justify-center gap-2 py-8 text-xs text-[var(--text-muted)]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+                  <span>Recherche…</span>
+                </div>
+              ) : results.length === 0 ? (
+                <div className="px-4 py-8 text-center">
+                  <p className="text-sm text-[var(--text-muted)]">
+                    Aucun résultat pour « {query.trim()} ».
+                  </p>
                   <Button
                     variant="secondary"
                     size="sm"
-                    className="w-full"
+                    className="mt-3"
                     onClick={() => {
                       setSearchOpen(false);
                       router.push(
@@ -349,9 +378,44 @@ export function AppShell({
                       );
                     }}
                   >
-                    Rechercher « {query.trim()} » sur Metron &amp; Google Books VF
+                    Ouvrir dans Explorer
                   </Button>
                 </div>
+              ) : (
+                <ul className="divide-y divide-white/[0.05]">
+                  {results.map((item) => (
+                    <li key={item.key}>
+                      <button
+                        type="button"
+                        disabled={Boolean(openingKey)}
+                        onClick={() => handleOpenResult(item)}
+                        className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-white/[0.05] cursor-pointer"
+                      >
+                        <div className="w-9 shrink-0">
+                          <ComicCover
+                            title={item.title}
+                            coverUrl={item.coverUrl}
+                            interactive={false}
+                            className="rounded-md"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold text-[var(--text)]">
+                            {item.title}
+                          </p>
+                          <p className="truncate text-xs text-[var(--text-muted)]">
+                            {item.kind === "SERIES" ? "Série" : "Album"}
+                            {item.publisher ? ` · ${item.publisher}` : ""}
+                            {item.startYear ? ` · ${item.startYear}` : ""}
+                          </p>
+                        </div>
+                        {openingKey === item.key && (
+                          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent)]" />
+                        )}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
           </Dialog.Content>

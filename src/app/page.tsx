@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
   const currentUser = await getCurrentUser();
-  const { currentlyReading, activities, lists } =
+  const { currentlyReading, activities, lists, weeklyLeaders } =
     await getHomeFeedData(currentUser);
 
   return (
@@ -41,8 +41,7 @@ export default async function HomePage() {
               Aucune lecture en cours pour le moment.
             </p>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
-              Importez une série depuis Metron, Google Books VF ou créez votre
-              première fiche dans Explorer.
+              Recherchez une série ou créez votre première fiche dans Explorer.
             </p>
             <Link
               href="/explore"
@@ -289,34 +288,38 @@ export default async function HomePage() {
               </Link>
             </div>
 
-            <ul className="mt-4 space-y-3">
-              {[
-                { name: "Maya", initials: "MA", issues: 14 },
-                { name: "Hugo", initials: "HU", issues: 11 },
-                { name: "Alex", initials: "AL", issues: 8 },
-                { name: "Léo", initials: "LE", issues: 4 },
-              ].map((row) => (
-                <li
-                  key={row.name}
-                  className="flex items-center justify-between text-xs"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--surface-2)] text-[10px] font-bold text-[var(--text)] ring-1 ring-white/10">
-                      {row.initials}
+            {weeklyLeaders.length === 0 ? (
+              <p className="mt-3 text-xs text-[var(--text-subtle)]">
+                Aucun numéro lu ces 7 derniers jours.
+              </p>
+            ) : (
+              <ul className="mt-4 space-y-3">
+                {weeklyLeaders.map((row) => (
+                  <li
+                    key={row.username}
+                    className="flex items-center justify-between text-xs"
+                  >
+                    <Link
+                      href={`/profile/${row.username}`}
+                      className="flex items-center gap-2.5 hover:text-[var(--accent)] transition-colors"
+                    >
+                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--surface-2)] text-[10px] font-bold text-[var(--text)] ring-1 ring-white/10">
+                        {row.initials}
+                      </span>
+                      <span className="font-semibold text-[var(--text)]">
+                        {row.displayName}
+                      </span>
+                    </Link>
+                    <span className="font-bold tabular-nums text-[var(--text-muted)]">
+                      {row.issues}{" "}
+                      <span className="font-normal text-[var(--text-subtle)]">
+                        n° lus
+                      </span>
                     </span>
-                    <span className="font-semibold text-[var(--text)]">
-                      {row.name}
-                    </span>
-                  </div>
-                  <span className="font-bold tabular-nums text-[var(--text-muted)]">
-                    {row.issues}{" "}
-                    <span className="font-normal text-[var(--text-subtle)]">
-                      n° lus
-                    </span>
-                  </span>
-                </li>
-              ))}
-            </ul>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
         </aside>
       </div>

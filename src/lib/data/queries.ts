@@ -348,11 +348,19 @@ export async function getComicDetailBySlug(
   }
 }
 
+export interface WeeklyLeaderRow {
+  username: string;
+  displayName: string;
+  initials: string;
+  issues: number;
+}
+
 export async function getHomeFeedData(currentUser: SessionUser | null): Promise<{
   isLiveDb: boolean;
   currentlyReading: LiveComicItem[];
   activities: ActivityFeedItem[];
   lists: SharedReadingList[];
+  weeklyLeaders: WeeklyLeaderRow[];
 }> {
   if (!isDatabaseConfigured()) {
     const reading = COMICS.filter(
@@ -366,14 +374,21 @@ export async function getHomeFeedData(currentUser: SessionUser | null): Promise<
       currentlyReading: reading,
       activities: ACTIVITY_FEED,
       lists: SHARED_LISTS,
+      weeklyLeaders: [
+        { username: "maya", displayName: "Maya", initials: "MA", issues: 14 },
+        { username: "hugo", displayName: "Hugo", initials: "HU", issues: 11 },
+        { username: "alex", displayName: "Alex", initials: "AL", issues: 8 },
+        { username: "leo", displayName: "Léo", initials: "LE", issues: 4 },
+      ],
     };
   }
 
   try {
     const { comics } = await listCatalogComics(currentUser);
     const db = getDb();
+    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
-    const [events, dbLists] = await Promise.all([
+    const [events, dbLists, recentLogs] = await Promise.all([
       db.activityEvent.findMany({
         orderBy: { createdAt: "desc" },
         take: 20,
@@ -402,7 +417,32 @@ export async function getHomeFeedData(currentUser: SessionUser | null): Promise<
           },
         },
       }),
+      db.userIssueLog.findMany({
+        where: { isRead: true, readAt: { gte: sevenDaysAgo } },
+        include: {
+          user: { select: { id: true, username: true, name: true } },
+        },
+      }),
     ]);
+
+    const leaderMap = new Map<string, WeeklyLeaderRow>();
+    for (const log of recentLogs) {
+      const key = log.user.id;
+      const existing = leaderMap.get(key);
+      if (existing) {
+        existing.issues += 1;
+      } else {
+        leaderMap.set(key, {
+          username: log.user.username ?? log.user.id,
+          displayName: log.user.name,
+          initials: getInitials(log.user.name),
+          issues: 1,
+        });
+      }
+    }
+    const weeklyLeaders = Array.from(leaderMap.values())
+      .sort((a, b) => b.issues - a.issues)
+      .slice(0, 6);
 
     const activities: ActivityFeedItem[] = events
       .filter((ev) => ev.comic !== null)
@@ -462,6 +502,7 @@ export async function getHomeFeedData(currentUser: SessionUser | null): Promise<
       currentlyReading: comics.slice(0, 6),
       activities,
       lists,
+      weeklyLeaders,
     };
   } catch (err) {
     console.warn("[queries] getHomeFeedData fallback:", err);
@@ -470,15 +511,27 @@ export async function getHomeFeedData(currentUser: SessionUser | null): Promise<
       currentlyReading: COMICS.map((c) => ({ ...c, id: c.slug, isLiveDb: false })),
       activities: ACTIVITY_FEED,
       lists: SHARED_LISTS,
+      weeklyLeaders: [],
     };
   }
 }
 
 export async function getMemberProfileData(
   username: string
-): Promise<{ profile: MemberProfile; isLiveDb: boolean } | null> {
+): Promise<{
+  profile: MemberProfile & { avatarUrl?: string | null };
+  heatmapWeeks: number[][];
+  isLiveDb: boolean;
+} | null> {
+  const emptyHeatmap = () =>
+    Array.from({ length: 20 }, () => Array.from({ length: 7 }, () => 0));
+
   if (!isDatabaseConfigured()) {
-    return { profile: CURRENT_USER, isLiveDb: false };
+    return {
+      profile: { ...CURRENT_USER, avatarUrl: null },
+      heatmapWeeks: emptyHeatmap(),
+      isLiveDb: false,
+    };
   }
 
   try {
@@ -503,11 +556,38 @@ export async function getMemberProfileData(
       user.entries.filter((e) => Boolean(e.reviewBody?.trim())).length +
       user.issueLogs.filter((l) => Boolean(l.shortReview?.trim())).length;
 
+    // Build real 20-week activity heatmap from issue logs + comic entry updates
+    const dayCounts = new Map<string, number>();
+    const bump = (d: Date) => {
+      const key = d.toISOString().slice(0, 10);
+      dayCounts.set(key, (dayCounts.get(key) ?? 0) + 1);
+    };
+    for (const l of user.issueLogs) bump(l.readAt);
+    for (const e of user.entries) bump(e.updatedAt);
+
+    const today = new Date();
+    const totalDays = 20 * 7;
+    const heatmapWeeks: number[][] = [];
+    for (let w = 0; w < 20; w++) {
+      const week: number[] = [];
+      for (let d = 0; d < 7; d++) {
+        const offset = totalDays - 1 - (w * 7 + d);
+        const dt = new Date(today.getTime() - offset * 24 * 60 * 60 * 1000);
+        const count = dayCounts.get(dt.toISOString().slice(0, 10)) ?? 0;
+        const level =
+          count === 0 ? 0 : count === 1 ? 1 : count <= 3 ? 2 : count <= 6 ? 3 : 4;
+        week.push(level);
+      }
+      heatmapWeeks.push(week);
+    }
+
     return {
       isLiveDb: true,
+      heatmapWeeks,
       profile: {
         username: user.username ?? user.id,
         displayName: user.name,
+        avatarUrl: user.image,
         initials: getInitials(user.name),
         accentHex: "#F5B727",
         bio: user.bio ?? "Lecteur comics sur ComicsLarp.",
@@ -522,6 +602,87 @@ export async function getMemberProfileData(
     };
   } catch (err) {
     console.warn("[queries] getMemberProfileData fallback:", err);
-    return { profile: CURRENT_USER, isLiveDb: false };
+    return {
+      profile: { ...CURRENT_USER, avatarUrl: null },
+      heatmapWeeks: emptyHeatmap(),
+      isLiveDb: false,
+    };
   }
+}
+
+export async function getGlobalStatsData(currentUser: SessionUser | null) {
+  const { comics, isLiveDb } = await listCatalogComics(currentUser);
+  if (!isLiveDb) {
+    return {
+      isLiveDb: false,
+      issuesRead: 312,
+      seriesCount: comics.length,
+      avgRating: 4.4,
+      reviewsCount: 67,
+      publishers: [
+        { name: "Marvel / Panini VF", count: 44, pct: 46 },
+        { name: "DC / Urban Comics", count: 28, pct: 29 },
+        { name: "Image / Delcourt", count: 18, pct: 19 },
+        { name: "Indépendants & Autres", count: 6, pct: 6 },
+      ],
+      topRated: [...comics]
+        .sort((a, b) => b.communityAvgRating - a.communityAvgRating)
+        .slice(0, 5),
+    };
+  }
+
+  const db = getDb();
+  const [issuesRead, entries, issueReviewsCount] = await Promise.all([
+    db.userIssueLog.count({ where: { isRead: true } }),
+    db.userComicEntry.findMany({
+      include: { comic: { select: { publisher: true } } },
+    }),
+    db.userIssueLog.count({
+      where: { shortReview: { not: null } },
+    }),
+  ]);
+
+  const rated = entries.filter((e) => e.rating !== null);
+  const avgRating =
+    rated.length > 0
+      ? Number(
+          (
+            rated.reduce((acc, e) => acc + Number(e.rating), 0) / rated.length
+          ).toFixed(1)
+        )
+      : 0;
+
+  const entryReviewsCount = entries.filter((e) =>
+    Boolean(e.reviewBody?.trim())
+  ).length;
+
+  const pubMap = new Map<string, number>();
+  for (const c of comics) {
+    const pub = c.publisher || "Autres";
+    pubMap.set(pub, (pubMap.get(pub) ?? 0) + 1);
+  }
+  const totalPub = Math.max(1, comics.length);
+  const publishers = Array.from(pubMap.entries())
+    .map(([name, count]) => ({
+      name,
+      count,
+      pct: Math.round((count / totalPub) * 100),
+    }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6);
+
+  const topRated = [...comics]
+    .filter((c) => c.communityAvgRating > 0)
+    .sort((a, b) => b.communityAvgRating - a.communityAvgRating)
+    .slice(0, 5);
+
+  return {
+    isLiveDb: true,
+    issuesRead,
+    seriesCount: comics.length,
+    avgRating,
+    reviewsCount: entryReviewsCount + issueReviewsCount,
+    publishers,
+    topRated,
+  };
 }
